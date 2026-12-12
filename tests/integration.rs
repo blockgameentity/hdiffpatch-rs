@@ -235,6 +235,12 @@ fn patch_rejects_invalid_diff() {
     assert_eq!(err, hdp::Error::Invalid);
 }
 
+#[test]
+fn diff_info_rejects_invalid_diff() {
+    let err = hdp::diff_info(b"definitely not a diff").unwrap_err();
+    assert_eq!(err, hdp::Error::Invalid);
+}
+
 /// Regression: a new tree with an executable entry used to SIGSEGV in
 /// `patch_dir`, because the glue closed the new-dir stream (which clears the
 /// new root path) before the listener's `patchFinish` set the exec bits.
