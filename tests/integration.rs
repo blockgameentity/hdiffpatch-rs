@@ -134,7 +134,7 @@ fn dir_roundtrip_basic() {
     let new_dir = tmp_dir("new_basic");
     let out_dir = tmp_dir("out_basic");
     fs::remove_dir_all(&out_dir).ok();
-    let diff_path = tmp_dir("diffs").join("basic.hdiffz");
+    let diff_path = tmp_dir("diffs_basic").join("basic.hdiffz");
 
     write_file(&old_dir, "a.txt", b"hello a");
     write_file(&old_dir, "sub/b.txt", b"hello b");
@@ -161,7 +161,7 @@ fn dir_roundtrip_multithreaded() {
     let new_dir = tmp_dir("new_mt");
     let out_dir = tmp_dir("out_mt");
     fs::remove_dir_all(&out_dir).ok();
-    let diff_path = tmp_dir("diffs").join("mt.hdiffz");
+    let diff_path = tmp_dir("diffs_mt").join("mt.hdiffz");
 
     // Several files with varied, partly-shared content.
     write_file(&old_dir, "f1.bin", &pseudo_random(11, 48 * 1024, false));
@@ -215,7 +215,7 @@ fn dir_empty_to_populated() {
     let new_dir = tmp_dir("new_pop");
     let out_dir = tmp_dir("out_pop");
     fs::remove_dir_all(&out_dir).ok();
-    let diff_path = tmp_dir("diffs").join("empty.hdiffz");
+    let diff_path = tmp_dir("diffs_empty").join("empty.hdiffz");
 
     write_file(&new_dir, "x.txt", b"from nothing");
     write_file(&new_dir, "y/z.txt", b"something");
@@ -233,4 +233,87 @@ fn patch_rejects_invalid_diff() {
     let bogus = b"definitely not a diff";
     let err = hdp::patch(bogus, b"old", Some(10)).unwrap_err();
     assert_eq!(err, hdp::Error::Invalid);
+}
+
+/// Regression: a new tree with an executable entry used to SIGSEGV in
+/// `patch_dir`, because the glue closed the new-dir stream (which clears the
+/// new root path) before the listener's `patchFinish` set the exec bits.
+#[cfg(unix)]
+#[test]
+fn dir_patch_preserves_exec_entries() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let old_dir = tmp_dir("old_exec");
+    let new_dir = tmp_dir("new_exec");
+    let out_dir = tmp_dir("out_exec");
+    fs::remove_dir_all(&out_dir).ok();
+    let diff_path = tmp_dir("diffs_exec").join("exec.hdiffz");
+
+    write_file(&old_dir, "run.sh", b"#!/bin/sh\necho old\n");
+    write_file(&old_dir, "data.txt", b"plain data");
+    write_file(&new_dir, "run.sh", b"#!/bin/sh\necho new\n");
+    write_file(&new_dir, "bin/tool", b"\x7fELF fake tool");
+    write_file(&new_dir, "data.txt", b"plain data");
+    for rel in ["run.sh", "bin/tool"] {
+        fs::set_permissions(new_dir.join(rel), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    hdp::diff_dir(&old_dir, &new_dir, &diff_path, hdp::DiffOptions::default()).unwrap();
+    hdp::patch_dir(&old_dir, &diff_path, &out_dir, hdp::DiffOptions::default()).unwrap();
+
+    assert_eq!(collect_files(&out_dir), collect_files(&new_dir));
+    for rel in ["run.sh", "bin/tool"] {
+        let mode = fs::metadata(out_dir.join(rel))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o111, 0, "{rel} lost its exec bit (mode {mode:o})");
+    }
+    let mode = fs::metadata(out_dir.join("data.txt"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o111,
+        0,
+        "data.txt gained an exec bit (mode {mode:o})"
+    );
+}
+
+/// Regression: concurrent `patch_dir` calls used to share HDiffPatch's global
+/// `defaultPatchDirlistener`, whose `patchBegin` stores the current patcher,
+/// so one call's finish could mark exec bits through another call's (possibly
+/// already closed) patcher and crash.
+#[cfg(unix)]
+#[test]
+fn dir_patch_concurrent_calls() {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::thread::scope(|s| {
+        for t in 0..8u32 {
+            s.spawn(move || {
+                let old_dir = tmp_dir(&format!("old_conc_{t}"));
+                let new_dir = tmp_dir(&format!("new_conc_{t}"));
+                let diff_path = tmp_dir(&format!("diffs_conc_{t}")).join("conc.hdiffz");
+                write_file(&old_dir, "base.bin", &pseudo_random(t, 4096, false));
+                write_file(&new_dir, "base.bin", &pseudo_random(t, 4096, true));
+                for i in 0..=t {
+                    let rel = format!("bin/tool{i}");
+                    write_file(&new_dir, &rel, format!("tool {t}/{i}").as_bytes());
+                    let mode = fs::Permissions::from_mode(0o755);
+                    fs::set_permissions(new_dir.join(&rel), mode).unwrap();
+                }
+                hdp::diff_dir(&old_dir, &new_dir, &diff_path, hdp::DiffOptions::default()).unwrap();
+                let want = collect_files(&new_dir);
+                for round in 0..20 {
+                    let out_dir = tmp_dir(&format!("out_conc_{t}_{round}"));
+                    fs::remove_dir_all(&out_dir).ok();
+                    hdp::patch_dir(&old_dir, &diff_path, &out_dir, hdp::DiffOptions::default())
+                        .unwrap();
+                    assert_eq!(collect_files(&out_dir), want);
+                    fs::remove_dir_all(&out_dir).ok();
+                }
+            });
+        }
+    });
 }

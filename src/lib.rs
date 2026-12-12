@@ -16,7 +16,7 @@
 //! let old = b"hello world";
 //! let new = b"hello brave new world";
 //! let diff = hdp::diff(old, new, hdp::DiffOptions::default()).unwrap();
-//! let patched = hdp::patch(&diff, old, new.len()).unwrap();
+//! let patched = hdp::patch(&diff, old, Some(new.len())).unwrap();
 //! assert_eq!(patched, new);
 //! ```
 //!

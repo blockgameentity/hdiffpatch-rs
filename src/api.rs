@@ -203,7 +203,7 @@ pub fn diff_info(diff: &[u8]) -> Result<DiffInfo, Error> {
 /// # use hdiffpatch_rs as hdp;
 /// # let old = b"abc"; let new = b"abcdef";
 /// # let diff = hdp::diff(old, new, hdp::DiffOptions::default()).unwrap();
-/// let got = hdp::patch(&diff, old, new.len()).unwrap();
+/// let got = hdp::patch(&diff, old, Some(new.len())).unwrap();
 /// assert_eq!(got, new);
 /// ```
 pub fn patch(diff: &[u8], old: &[u8], new_len_hint: Option<usize>) -> Result<Vec<u8>, Error> {
