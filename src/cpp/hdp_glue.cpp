@@ -280,7 +280,12 @@ int32_t hdp_dir_patch_zstd(rust::Str old_dir, rust::Str diff_path,
             return rc;
         }
 
-        IHPatchDirListener* hl = &defaultPatchDirlistener;
+        // Per-call copy: patchBegin stores this call's TDirPatcher in the
+        // listener, and fileError is written during the patch, so sharing the
+        // global defaultPatchDirlistener races between concurrent patch_dir
+        // calls (one call's finish then runs on another's patcher).
+        IHPatchDirListener listener = defaultPatchDirlistener;
+        IHPatchDirListener* hl = &listener;
         if (!hl->patchBegin(hl, &dp)) {
             rc = HDP_ERR_INTERNAL;
         } else {
@@ -314,9 +319,17 @@ int32_t hdp_dir_patch_zstd(rust::Str old_dir, rust::Str diff_path,
                         rc = HDP_ERR_INTERNAL;
                     }
                 }
-                TDirPatcher_closeNewDirStream(&dp);
             }
-            hl->patchFinish(hl, rc == HDP_OK);
+            // Finish before closing the new-dir stream, in hpatchz.c's order:
+            // close clears the new root path, which _dirPatchFinish needs to
+            // build the paths it marks executable (closing first crashed on
+            // any diff whose new tree had an exec entry). Both results count:
+            // a failed chmod or a failed final close means the output tree is
+            // incomplete.
+            if (!hl->patchFinish(hl, rc == HDP_OK) && rc == HDP_OK)
+                rc = HDP_ERR_IO;
+            if (!TDirPatcher_closeNewDirStream(&dp) && rc == HDP_OK)
+                rc = HDP_ERR_IO;
         }
         TDirPatcher_closeOldRefStream(&dp);
         TDirPatcher_close(&dp);
