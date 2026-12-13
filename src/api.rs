@@ -345,4 +345,30 @@ mod tests {
         }
         roundtrip(&old, &new);
     }
+
+    /// Status words must decode to the error codes defined in hdp_glue.hpp.
+    #[test]
+    fn status_maps_shim_codes() {
+        assert_eq!(status(0), Ok(0));
+        assert_eq!(status(42), Ok(42));
+        let expected = [
+            (-1, Error::Null),
+            (-2, Error::Range),
+            (-3, Error::Capacity),
+            (-4, Error::Invalid),
+            (-5, Error::Io),
+            (-6, Error::Internal),
+            (-7, Error::Checksum),
+            (-8, Error::OutOfMem),
+            (-9, Error::Code(-9)),
+        ];
+        for (code, err) in expected {
+            assert_eq!(status(code), Err(err), "code {code}");
+        }
+    }
+
+    #[test]
+    fn unknown_code_display_includes_code() {
+        assert_eq!(Error::Code(-42).to_string(), "hdiffpatch error code -42");
+    }
 }
